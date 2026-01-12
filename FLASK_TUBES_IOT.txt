@@ -1,0 +1,86 @@
+from flask import Flask, request, jsonify, render_template, Response
+from datetime import datetime, timedelta
+import mysql.connector
+import csv
+import io
+
+# --- KONFIGURASI DATABASE ---
+db_config = {
+    'user': 'fahmitubesiot',
+    'password': 'fahmi123',
+    'host': 'fahmitubesiot.mysql.pythonanywhere-services.com',
+    'database': 'fahmitubesiot$db_fahmi'
+}
+
+def get_db():
+    return mysql.connector.connect(**db_config)
+
+app = Flask(__name__)
+
+@app.route('/')
+def index():
+    return render_template('index.html')
+
+# 1. Endpoint Sinkronisasi Waktu (Dipanggil oleh syncTime() di ESP32)
+@app.route("/api/time", methods=["GET"])
+def api_time():
+    # Mengambil waktu sekarang dalam zona waktu GMT+7
+    now_gmt7 = datetime.utcnow() + timedelta(hours=7)
+    return jsonify({"datetime": now_gmt7.strftime("%Y-%m-%d %H:%M:%S")})
+
+# 2. Endpoint Post Data (Dipanggil oleh sendData() di ESP32)
+@app.route("/api/post/data", methods=["POST"])
+def api_post():
+    try:
+        data = request.json
+        conn = get_db()
+        cursor = conn.cursor()
+
+        # Query memasukkan data: device, suhu, kelembapan, dan waktu dari RTC ESP32
+        query = "INSERT INTO fahmi_iot (device, suhu, kelembapan, created_at) VALUES (%s, %s, %s, %s)"
+        cursor.execute(query, (
+            data.get("device"),
+            data.get("suhu"),
+            data.get("kelembapan"),
+            data.get("created_at")
+        ))
+
+        conn.commit()
+        cursor.close()
+        conn.close()
+        return jsonify({"status": "success"}), 201
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+# 3. Endpoint History (Untuk keperluan grafik di Dashboard)
+@app.route('/api/get/history/<device>', methods=['GET'])
+def get_history(device):
+    conn = get_db()
+    cursor = conn.cursor(dictionary=True)
+    query = "SELECT suhu, kelembapan, created_at FROM fahmi_iot WHERE device = %s ORDER BY created_at DESC LIMIT 20"
+    cursor.execute(query, (device,))
+    results = cursor.fetchall()
+    cursor.close()
+    conn.close()
+    return jsonify(results[::-1]) # Dibalik agar urutan waktu sesuai grafik
+
+# 4. Endpoint Download CSV
+@app.route('/api/download/csv')
+def download_csv():
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, device, suhu, kelembapan, DATE(created_at), TIME(created_at) FROM fahmi_iot ORDER BY created_at DESC")
+    rows = cursor.fetchall()
+
+    si = io.StringIO()
+    cw = csv.writer(si)
+    cw.writerow(['ID', 'Device', 'Suhu (°C)', 'Kelembapan (%)', 'Tanggal', 'Jam'])
+    cw.writerows(rows)
+
+    output = Response(si.getvalue(), mimetype='text/csv')
+    output.headers["Content-Disposition"] = "attachment; filename=data_sensor_fahmi.csv"
+    return output
+
+if __name__ == "__main__":
+    # Di PythonAnywhere, biarkan bagian ini kosong atau gunakan pass
+    pass
